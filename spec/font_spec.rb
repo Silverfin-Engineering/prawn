@@ -430,6 +430,67 @@ describe "TTF fonts" do
 
 end
 
+describe "TTF fonts with :declare_font_encoding" do
+
+  def render(text, options={})
+    pdf = Prawn::Document.new(options)
+    pdf.font "#{Prawn::DATADIR}/fonts/DejaVuSans.ttf"
+    pdf.text text
+    pdf.render
+  end
+
+  def fonts(output)
+    objects = PDF::Reader::ObjectHash.new(StringIO.new(output))
+    objects.values.select { |o| o.is_a?(Hash) && o[:Subtype] == :TrueType }.map do |font|
+      { :encoding  => objects.deref(font[:Encoding]),
+        :flags     => objects.deref(font[:FontDescriptor])[:Flags],
+        :font_file => objects.deref(objects.deref(font[:FontDescriptor])[:FontFile2]).unfiltered_data }
+    end
+  end
+
+  it "should be off by default" do
+    Prawn::Document.new.declare_font_encoding.should == false
+  end
+
+  it "should name MacRomanEncoding and clear the symbolic flag" do
+    font = fonts(render("Dettes financières", :declare_font_encoding => true)).first
+
+    font[:encoding].should == :MacRomanEncoding
+    (font[:flags] & 0x04).should == 0
+    (font[:flags] & 0x20).should == 0x20
+  end
+
+  it "should leave the font as before without the option" do
+    font = fonts(render("Dettes financières")).first
+
+    font[:encoding].should be_nil
+    (font[:flags] & 0x04).should == 0x04
+  end
+
+  it "should put a character outside Mac OS Roman in a font without encoding" do
+    fonts(render("é Ж", :declare_font_encoding => true)).map { |f| f[:encoding] }.
+      should =~ [:MacRomanEncoding, nil]
+  end
+
+  it "should put a character that MacRomanEncoding lacks in a font without encoding" do
+    fonts(render("é ≠", :declare_font_encoding => true)).map { |f| f[:encoding] }.
+      should =~ [:MacRomanEncoding, nil]
+  end
+
+  it "should keep those characters in the Mac OS Roman font without the option" do
+    fonts(render("é ≠")).size.should == 1
+  end
+
+  it "should embed the space for a text with only a non-breaking space" do
+    with_option = fonts(render("58\u00A0716", :declare_font_encoding => true)).first
+    without_option = fonts(render("58\u00A0716")).first
+
+    TTFunk::File.new(with_option[:font_file]).cmap.tables.first[0x20].should_not == 0
+    TTFunk::File.new(without_option[:font_file]).cmap.tables.first[0x20].should == 0
+  end
+
+end
+
 describe "DFont fonts" do
   before do
     create_pdf

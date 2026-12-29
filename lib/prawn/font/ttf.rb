@@ -15,6 +15,24 @@ module Prawn
     class TTF < Font
       attr_reader :ttf, :subsets
 
+      # Mac OS Roman has these characters and the MacRomanEncoding of the PDF
+      # specification does not. Do not name them in a /Differences array
+      # instead: Ghostscript then looks the names up in the font, and drops
+      # the character when the font uses another name.
+      NOT_IN_PDF_MAC_ROMAN = [0x2260, 0x221E, 0x2264, 0x2265, 0x2202, 0x2211, 0x220F,
+                              0x03C0, 0x222B, 0x03A9, 0x221A, 0x2248, 0x2206, 0x25CA, 0xF8FF]
+
+      SYMBOLIC_FLAG = 0x04
+      NONSYMBOLIC_FLAG = 0x20
+
+      # The first subset of a document with :declare_font_encoding. It leaves
+      # the characters of NOT_IN_PDF_MAC_ROMAN to the next subset.
+      module PdfMacRomanSubset
+        def covers?(character)
+          super && !NOT_IN_PDF_MAC_ROMAN.include?(character)
+        end
+      end
+
       def unicode?
         true
       end
@@ -24,6 +42,7 @@ module Prawn
 
         @ttf              = read_ttf_file
         @subsets          = TTFunk::SubsetCollection.new(@ttf)
+        @subsets[0].extend(PdfMacRomanSubset) if document.declare_font_encoding
 
         @attributes       = {}
         @bounding_boxes   = {}
@@ -249,6 +268,13 @@ module Prawn
       end
 
       def embed(reference, subset)
+        # The other subsets give each character the next free code, so no
+        # named encoding fits them.
+        declare_encoding = @subsets[subset].is_a?(PdfMacRomanSubset)
+        # MacRomanEncoding names the non-breaking space "space", so a reader
+        # draws it with the glyph of the space.
+        @subsets[subset].use(0x20) if declare_encoding
+
         font_content = @subsets[subset].encode
 
         # FIXME: we need postscript_name and glyph widths from the font
@@ -270,7 +296,7 @@ module Prawn
                                    :FontName    => basename.to_sym,
                                    :FontFile2   => fontfile,
                                    :FontBBox    => bbox,
-                                   :Flags       => pdf_flags,
+                                   :Flags       => declare_encoding ? nonsymbolic_flags : pdf_flags,
                                    :StemV       => stemV,
                                    :ItalicAngle => italic_angle,
                                    :Ascent      => @ascender,
@@ -282,15 +308,7 @@ module Prawn
         widths = font.cmap.tables.first.code_map.map { |gid|
           Integer(hmtx.widths[gid] * scale_factor) }[32..-1]
 
-        # It would be nice to have Encoding set for the macroman subsets,
-        # and only do a ToUnicode cmap for non-encoded unicode subsets.
-        # However, apparently Adobe Reader won't render MacRoman encoded
-        # subsets if original font contains unicode characters. (It has to
-        # be some flag or something that ttfunk is simply copying over...
-        # but I can't figure out which flag that is.)
-        #
-        # For now, it's simplest to just create a unicode cmap for every font.
-        # It offends my inner purist, but it'll do.
+        # Every font gets a ToUnicode cmap, also when it has an encoding.
 
         map = @subsets[subset].to_unicode_map
 
@@ -318,6 +336,15 @@ module Prawn
                               :LastChar => 255,
                               :Widths => @document.ref!(widths),
                               :ToUnicode => cmap)
+
+        # Without an encoding a reader has to guess one. DocuSign guesses
+        # WinAnsi and shows the wrong characters.
+        reference.data[:Encoding] = :MacRomanEncoding if declare_encoding
+      end
+
+      # Readers may ignore the encoding of a font with the symbolic flag.
+      def nonsymbolic_flags
+        (pdf_flags & ~SYMBOLIC_FLAG) | NONSYMBOLIC_FLAG
       end
 
       UNICODE_CMAP_TEMPLATE = <<-STR.strip.gsub(/^\s*/, "")
